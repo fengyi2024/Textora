@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MD 软件 · Markdown 读写器</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body class="light">
+  <!-- 加载兜底层：任何情况下的纯白屏都会被它取代，便于排查 -->
+  <div id="boot" class="boot">
+    <div class="boot-logo">❡</div>
+    <div class="boot-text">正在加载 MD 软件…</div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">❡</span>
+      <span class="title">MD 软件</span>
+      <span class="file-name" id="fileName">未打开文件</span>
+      <span class="dirty-dot" id="dirtyDot" title="未保存">●</span>
+    </div>
+    <div class="toolbar">
+      <button id="btnSidebar" class="btn" title="显示/隐藏目录树">☰</button>
+      <button id="btnNew" class="btn" title="新建">新建</button>
+      <button id="btnOpen" class="btn" title="打开文件或目录">打开</button>
+      <button id="btnSave" class="btn primary" title="保存 (Ctrl/Cmd+S)">保存</button>
+      <span class="sep"></span>
+      <div class="view-modes" role="tablist">
+        <button class="vmode" data-mode="edit" title="仅编辑">编辑</button>
+        <button class="vmode active" data-mode="split" title="分屏">分屏</button>
+        <button class="vmode" data-mode="read" title="阅读">阅读</button>
+      </div>
+      <span class="sep"></span>
+      <button id="btnOutline" class="btn" title="大纲">大纲</button>
+      <button id="btnSearchFiles" class="btn" title="搜索文件夹下的 md 文件（含子目录）">搜索文件</button>
+      <button id="btnFind" class="btn" title="查找 / 替换（当前文件正文，支持正则）">查找</button>
+      <button id="btnTheme" class="btn" title="切换主题">🌙</button>
+      <button id="btnSettings" class="btn" title="设置">⚙</button>
+    </div>
+  </header>
+
+  <!-- 多文档标签栏：一个窗口内打开多个 md，可切换 / 关闭 -->
+  <div class="tabbar" id="tabBar"></div>
+
+  <main class="layout" id="layout">
+    <!-- 侧边栏：文件树 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sb-resizer" id="sbResizer" title="拖拽调整侧栏宽度"></div>
+      <div class="sidebar-head">
+        <span id="treePath" class="tree-path">目录</span>
+        <div class="sb-actions">
+          <button id="btnTreeHistory" class="btn tiny" title="历史打开过的文件夹">🕘</button>
+          <button id="btnTreeRecurse" class="btn tiny" title="递归显示当前目录（含所有子目录）的全部 md 文件">递归</button>
+          <button id="btnTreeSort" class="btn tiny" title="排序：点击切换 名称 / 修改时间">⇅ 名称</button>
+          <button id="btnTreeUp" class="btn tiny" title="上一级">↑</button>
+        </div>
+      </div>
+      <div class="tree-filter-row">
+        <input id="treeFilter" class="tree-filter" type="text" placeholder="筛选文件名；或输入 路径 关键词 回车，如 F:\docs 闲鱼" />
+      </div>
+      <!-- 最近打开的 md 文档（点击打开，可折叠/清空） -->
+      <div class="recent-files" id="recentFiles">
+        <div class="recent-head" id="recentHead">
+          <span class="recent-arrow" id="recentArrow">▾</span>
+          <span class="recent-title">最近打开</span>
+          <span class="grow"></span>
+          <button id="btnRecentClear" class="recent-clear" title="清空记录">×</button>
+        </div>
+        <ul class="recent-list" id="recentList"></ul>
+      </div>
+      <ul class="tree" id="tree"></ul>
+    </aside>
+
+    <!-- 编辑器 -->
+    <section class="pane editor-pane" id="editorPane">
+      <textarea id="editor" spellcheck="false" placeholder="在这里写 Markdown…"></textarea>
+    </section>
+
+    <!-- 预览 -->
+    <section class="pane preview-pane" id="previewPane">
+      <article class="markdown-body" id="preview"></article>
+    </section>
+  </main>
+
+  <!-- 图片放大灯箱：点击预览中的图片全屏查看，支持滚轮缩放/拖动 -->
+  <div class="img-lightbox" id="imgLightbox" hidden>
+    <img id="lightboxImg" alt="" />
+    <div class="lb-hint">滚轮缩放 · 拖动移动 · 双击放大/复原 · 点击空白或 Esc 关闭</div>
+  </div>
+
+  <!-- 大纲抽屉 -->
+  <div class="outline-panel" id="outlinePanel" hidden>
+    <div class="outline-head">
+      <span>大纲</span>
+      <button id="btnOutlineCollapseAll" class="ol-toggle" title="一键折叠所有层级的子标题">折叠全部</button>
+      <button id="btnOutlineExpandAll" class="ol-toggle" title="一键展开所有层级的子标题">展开全部</button>
+      <button id="btnOutlineClose" class="x" title="关闭大纲">×</button>
+    </div>
+    <ul class="outline-list" id="outlineList"></ul>
+  </div>
+
+  <footer class="statusbar">
+    <span id="status">就绪</span>
+    <span class="grow"></span>
+    <span id="stats">字数 0 · 行 1</span>
+    <span id="encoding">编码 UTF-8</span>
+  </footer>
+
+  <!-- 隐藏的文件打开选择器 -->
+  <input type="file" id="fileInput" accept=".md,.markdown,.txt" hidden />
+
+  <!-- 预览区选中文字时的复制浮层（阅读/分屏模式可用） -->
+  <div class="copy-pop" id="copyPop" hidden>
+    <button id="btnCopySel" title="复制选中文字 (Ctrl+C)">复制</button>
+  </div>
+
+  <!-- 预览区右键菜单（阅读/分屏模式） -->
+  <div class="ctx-menu" id="previewCtx" hidden>
+    <button id="ctxCopySel">复制选中</button>
+    <button id="ctxCopyAll">复制全文</button>
+  </div>
+
+  <!-- 标签页右键菜单 -->
+  <div class="ctx-menu" id="tabCtx" hidden>
+    <button id="tabCtxRevealTree">在左侧栏定位</button>
+    <button id="tabCtxRename">重命名</button>
+    <button id="tabCtxCloseRight">关闭右侧标签</button>
+    <button id="tabCtxCopyPath">复制文件路径</button>
+    <button id="tabCtxDelete" class="danger">删除文件（进回收站）</button>
+  </div>
+
+  <!-- 文件树右键菜单 -->
+  <div class="ctx-menu" id="treeCtx" hidden>
+    <button id="treeCtxNew">在此文件夹新建</button>
+    <button id="treeCtxRename">重命名</button>
+    <button id="treeCtxReveal">打开所在文件夹</button>
+    <button id="treeCtxCopyPath">复制完整路径</button>
+    <button id="treeCtxDelete" class="danger">删除（进回收站）</button>
+  </div>
+
+  <!-- 重命名 / 新建 -->
+  <div class="modal" id="renameModal" hidden>
+    <div class="modal-box">
+      <div class="modal-head"><span id="rnTitle">重命名</span><button class="x" id="rnClose" title="关闭">×</button></div>
+      <div class="modal-row">
+        <input id="rnName" class="inp" placeholder="输入新名称（含扩展名）" />
+        <button class="btn primary" id="rnOk">确定</button>
+      </div>
+      <div class="modal-hint" id="rnHint"></div>
+    </div>
+  </div>
+
+  <!-- 正文一键到顶/到底（按当前视图模式作用于可见面板） -->
+  <div class="jump-btns" id="jumpBtns">
+    <button id="btnJumpTop" title="回到顶部">⬆</button>
+    <button id="btnJumpBottom" title="跳到底部">⬇</button>
+  </div>
+
+  <!-- 文库：marked + DOMPurify（本地内置，离线可用） -->
+  <script src="/static/purify.min.js"></script>
+  <script src="/static/marked.min.js"></script>
+
+  <!-- 文件夹 md 文件搜索 -->
+  <div class="modal" id="fileSearchModal" hidden>
+    <div class="modal-box">
+      <div class="modal-head"><span>搜索 md 文件</span><button class="x" id="fsClose" title="关闭">×</button></div>
+      <div class="modal-row">
+        <input id="fsRoot" class="inp" placeholder="根文件夹路径（点右侧按钮选择）" readonly />
+        <button class="btn" id="fsPick">选择文件夹</button>
+      </div>
+      <div class="modal-row">
+        <input id="fsContent" class="inp" placeholder="内容关键词（如飞书链接，留空则只按文件名搜）" />
+        <label class="ck"><input type="checkbox" id="fsCase" /> 区分大小写</label>
+      </div>
+      <div class="modal-row">
+        <input id="fsFilter" class="inp" placeholder="文件名过滤（可选，留空=全部）" />
+        <button class="btn primary" id="fsSearch">搜索</button>
+      </div>
+      <div class="modal-hint" id="fsStatus"></div>
+      <div class="modal-row opts">
+        <button class="btn" id="fsCopyAll" title="把全部搜索结果复制到剪贴板">复制全部结果</button>
+        <button class="btn" id="fsSaveAll" title="把全部搜索结果保存为 md 文件">保存为 md</button>
+      </div>
+      <ul class="fs-list" id="fsList"></ul>
+    </div>
+  </div>
+
+  <!-- 查找 / 替换（正文） -->
+  <div class="modal" id="findModal" hidden>
+    <div class="modal-box">
+      <div class="modal-head"><span>查找 / 替换</span><button class="x" id="findClose" title="关闭">×</button></div>
+      <div class="modal-row"><input id="findInput" class="inp" placeholder="查找内容" /></div>
+      <div class="modal-row"><input id="replaceInput" class="inp" placeholder="替换为（可留空=删除匹配）" /></div>
+      <div class="modal-row opts">
+        <label class="ck"><input type="checkbox" id="findCase" /> 区分大小写</label>
+        <label class="ck"><input type="checkbox" id="findRegex" /> 正则</label>
+        <button class="btn" id="findPrev">上一个</button>
+        <button class="btn" id="findNext">下一个</button>
+      </div>
+      <div class="modal-row opts">
+        <button class="btn" id="findReplace">替换</button>
+        <button class="btn primary" id="findReplaceAll">全部替换</button>
+        <span class="modal-hint" id="findStatus"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置 -->
+  <div class="modal" id="settingsModal" hidden>
+    <div class="modal-box">
+      <div class="modal-head"><span>设置</span><button class="x" id="setClose" title="关闭">×</button></div>
+      <div class="modal-row opts">
+        <label class="ck"><input type="checkbox" id="setHideDirs" /> 文件树不显示文件夹</label>
+        <label class="ck"><input type="checkbox" id="setExtLinks" /> 链接在系统浏览器中打开</label>
+        <label class="ck"><input type="checkbox" id="setAutosave" /> 自动保存（停止输入约 1 秒后写盘）</label>
+        <label class="ck">最近打开显示条数：<input type="number" id="setRecentMax" min="0" max="500" step="5" class="set-num" /></label>
+      </div>
+      <div class="modal-hint">「不显示文件夹」：左侧文件树只列出 .md / .txt 文件。<br>「链接在系统浏览器打开」：预览里的 http/https 链接点击时跳转系统默认浏览器；取消勾选则在软件内打开。<br>「自动保存」：对已保存到磁盘的文档生效；未命名空白标签仍需手动保存指定位置。<br>「最近打开显示条数」：侧栏列表最多显示几条历史文档；设为 0 则不显示列表（历史仍会记录，在上方筛选框输入关键词即可搜出历史文件）。</div>
+    </div>
+  </div>
+
+  <!-- 主逻辑脚本：必须在全部 DOM（含末尾弹窗）之后执行，
+       否则 $("fileSearchModal") 等拿到 null，addEventListener 抛错导致启动白屏 -->
+  <script src="/static/app.js"></script>
+</body>
+</html>

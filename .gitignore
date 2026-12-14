@@ -1,0 +1,29 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# ---- PyInstaller 构建产物 ----
+build/
+dist/
+*.spec.bak
+*.pyc
+
+# ---- WorkBuddy / 项目内部 ----
+.workbuddy/
+
+# ---- 聊天记录（内部排障用，不对外） ----
+docs/聊天记录/
+
+# ---- 临时备份 exe（保留正式构建脚本，不保留历史版本二进制） ----
+dist/**/*.bak*
+*.exe.bak-*
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
