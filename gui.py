@@ -12,7 +12,6 @@ MD 软件 · 桌面入口（打包用）
 
 import base64
 import ctypes
-from ctypes import wintypes
 import json
 import mimetypes
 import os
@@ -27,6 +26,7 @@ import app
 from app import (
     DEFAULT_BROWSE_DIR,
     STATIC_DIR,
+    _data_dir,
     create_server,
     flush_pub_date_cache,
     list_dir,
@@ -39,11 +39,12 @@ from app import (
 HOST = "127.0.0.1"
 PORT = 8777
 
-# 递归扫描时直接跳过的垃圾目录（不进栈，省大量无效遍历）
+# 递归扫描时直接跳过的垃圾目录（不进栈，省大量无效遍历；含 Windows/macOS 各自的系统目录）
 _SKIP_DIR_NAMES = {
     ".git", ".svn", ".hg", ".idea", ".vscode", ".pytest_cache", ".mypy_cache",
     "node_modules", "__pycache__", ".venv", "venv",
     "$recycle.bin", "system volume information",
+    ".trash", ".trashes", ".spotlight-v100", ".fseventsd", "lost+found",
 }
 
 # 目录扫描结果缓存：root -> (扫描时刻, 完整文件列表, total, capped)。
@@ -57,11 +58,9 @@ _TREE_SCAN_TTL = 5.0          # 超过该时长视为"可能过期"，触发后�
 _TREE_REFRESHING = set()      # 正在后台刷新的 root_key，防重复起线程
 _TREE_REFRESHING_LOCK = threading.Lock()
 
-# 磁盘快照：%LOCALAPPDATA%\MD软件\tree_scan_cache.json，按 root 存最近 8 个
-_TREE_DISK_PATH = os.path.join(
-    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
-    "MD软件", "tree_scan_cache.json",
-)
+# 磁盘快照：数据目录下 tree_scan_cache.json（Windows %LOCALAPPDATA% /
+# macOS ~/Library/Application Support），按 root 存最近 8 个
+_TREE_DISK_PATH = os.path.join(_data_dir(), "tree_scan_cache.json")
 _TREE_DISK_MAX_ROOTS = 8
 _tree_disk = None
 _tree_disk_dirty = False
@@ -135,10 +134,10 @@ def _prune_junk_dirs(dirnames):
 
 
 def _dbg_log(msg):
-    """追加调试日志到 %LOCALAPPDATA%\\MD软件\\md_debug.log，排障用，失败静默。"""
+    """追加调试日志到数据目录 md_debug.log（排障用，失败静默）。"""
     try:
         from datetime import datetime
-        d = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "MD软件")
+        d = _data_dir()
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "md_debug.log"), "a", encoding="utf-8") as f:
             f.write(f"[{datetime.now():%m-%d %H:%M:%S}] {msg}\n")
@@ -262,15 +261,23 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     def reveal_in_explorer(self, path):
-        """在资源管理器中打开文件所在文件夹（文件则选中它，文件夹则直接打开）。
+        """在系统文件管理器中打开文件所在文件夹（文件则选中它，文件夹则直接打开）。
 
-        注意 explorer /select 的怪癖：逗号与路径必须合成一个 shell 命令
-        （explorer /select,"路径"），拆成两个独立参数时含空格/中文的路径
-        经常不弹窗也不报错。"""
+        平台分支：Windows = explorer（/select 的怪癖：逗号与路径必须合成一个
+        shell 命令，拆成两个独立参数时含空格/中文的路径经常不弹窗也不报错）；
+        macOS = `open -R` 在 Finder 中反显；Linux = xdg-open 打开父目录。"""
         try:
             abs_p = safe_join_allowed(str(path or ""))
             if not abs_p or not os.path.exists(abs_p):
                 return {"ok": False, "error": "路径不存在"}
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", abs_p])
+                return {"ok": True}
+            if sys.platform != "win32":
+                d = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
+                subprocess.Popen(["xdg-open", d])
+                return {"ok": True}
+            # Windows
             if os.path.isdir(abs_p):
                 subprocess.Popen('explorer "%s"' % abs_p, shell=True)
             else:
@@ -280,13 +287,34 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     def delete_to_trash(self, path):
-        """把文件/文件夹移入回收站（FOF_ALLOWUNDO，可恢复），不做永久删除。"""
+        """把文件/文件夹移入回收站/废纸篓（可恢复），不做永久删除。
+
+        Windows 用 SHFileOperationW(FOF_ALLOWUNDO)；macOS 交给 Finder
+        （osascript）；Linux 尝试 gio trash。"""
         try:
             abs_p = safe_join_allowed(str(path or ""))
             if not abs_p or not os.path.exists(abs_p):
                 return {"ok": False, "error": "路径不存在"}
+            if sys.platform == "darwin":
+                script = (
+                    'tell application "Finder" to delete '
+                    '(POSIX file "%s" as alias)' % abs_p.replace('"', '\\"')
+                )
+                ret = subprocess.run(["osascript", "-e", script],
+                                     capture_output=True, timeout=15)
+                if ret.returncode == 0:
+                    return {"ok": True}
+                return {"ok": False, "error": "删除失败: "
+                        + ret.stderr.decode("utf-8", "replace")[:200]}
+            if sys.platform != "win32":
+                ret = subprocess.run(["gio", "trash", abs_p],
+                                     capture_output=True, timeout=15)
+                if ret.returncode == 0:
+                    return {"ok": True}
+                return {"ok": False, "error": "删除失败（需要 gio trash 支持）"}
+            # Windows：SHFILEOPSTRUCTW：hwnd, wFunc, pFrom(双\0结尾), pTo, fFlags,
+            #          fAnyOperationsAborted, hNameMappings, lpszProgressTitle
             buf = ctypes.create_unicode_buffer(abs_p)
-            # SHFILEOPSTRUCTW：hwnd, wFunc, pFrom(双\0结尾), pTo, fFlags, fAnyOperationsAborted, hNameMappings, lpszProgressTitle
             class SHFILEOPSTRUCTW(ctypes.Structure):
                 _fields_ = [
                     ("hwnd", ctypes.c_void_p),
@@ -369,11 +397,12 @@ class Api:
     def get_prefs(self):
         """读取持久化偏好（JSON 文件）。
 
-        窗口由 html= 直接灌入、无真实站点源（opaque origin），WebView2 的
+        窗口由 html= 直接灌入、无真实站点源（opaque origin），WebView 的
         localStorage 不落盘，进程退出即丢失。所以所有"记住的设置"统一走
-        原生桥存到 %LOCALAPPDATA%\\MD软件\\prefs.json。"""
+        原生桥存到数据目录 prefs.json（Windows %LOCALAPPDATA%\\MD软件 /
+        macOS ~/Library/Application Support/MD软件）。"""
         try:
-            d = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "MD软件")
+            d = _data_dir()
             with open(os.path.join(d, "prefs.json"), encoding="utf-8") as f:
                 return {"ok": True, "prefs": json.load(f)}
         except FileNotFoundError:
@@ -387,7 +416,7 @@ class Api:
             data = json.loads(prefs_json or "{}")
             if not isinstance(data, dict):
                 return {"ok": False, "error": "prefs 必须是 JSON 对象"}
-            d = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "MD软件")
+            d = _data_dir()
             os.makedirs(d, exist_ok=True)
             tmp = os.path.join(d, "prefs.json.tmp")
             with open(tmp, "w", encoding="utf-8") as f:
@@ -419,23 +448,35 @@ class Api:
             return {"ok": False, "error": f"选择失败: {e}"}
 
     def copy_to_clipboard(self, text):
-        """原生写入系统剪贴板（绕过 WebView2 对网页剪贴板的拦截）。
-        用 Win32 API（ctypes，零依赖）直接写，最可靠。非 Windows 回退到
-        tkinter（打包环境一般仍是 Windows）。"""
+        """原生写入系统剪贴板（绕过 WebView 对网页剪贴板的拦截）。
+        平台分支：Windows 用 Win32 API（ctypes，零依赖，最可靠）；
+        macOS 用系统自带 pbcopy；其他平台回退 tkinter。"""
         if text is None:
             text = ""
         text = str(text)
         if not text:
             return {"ok": True}
-        # 优先 Win32 原生方案
-        try:
-            ok, err = _win32_clipboard_write(text)
-            if ok:
-                return {"ok": True}
-            # 偶发被别的进程占用，err 里记录，但不致命
-        except Exception as e:
-            err = f"{type(e).__name__}: {e}"
-        # 回退：tkinter（标准库，Windows 自带 Tk）
+        err = ""
+        if sys.platform == "win32":
+            # 优先 Win32 原生方案
+            try:
+                ok, e = _win32_clipboard_write(text)
+                if ok:
+                    return {"ok": True}
+                # 偶发被别的进程占用，err 里记录，但不致命
+                err = e or ""
+            except Exception as e:
+                err = f"{type(e).__name__}: {e}"
+        elif sys.platform == "darwin":
+            # macOS 自带 pbcopy，UTF-8 文本最可靠
+            try:
+                ret = subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=5)
+                if ret.returncode == 0:
+                    return {"ok": True}
+                err = "pbcopy 返回非零"
+            except Exception as e:
+                err = f"{type(e).__name__}: {e}"
+        # 回退：tkinter（标准库，装了 Tk 的系统均可用）
         try:
             import tkinter as tk
             root = tk.Tk()
@@ -885,6 +926,7 @@ def _win32_clipboard_write(text):
     SetClipboardData 必然失败（表现为复制无效）。
     """
     import time
+    from ctypes import wintypes
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
     kernel32 = ctypes.windll.kernel32
@@ -991,10 +1033,13 @@ def build_html(initial_file: str = "") -> str:
 
 
 def _show_error(msg):
-    try:
-        ctypes.windll.user32.MessageBoxW(0, msg, "MD 软件", 0)
-    except Exception:
-        print(msg)
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.user32.MessageBoxW(0, msg, "MD 软件", 0)
+            return
+        except Exception:
+            pass
+    print(msg)
 
 
 def main():

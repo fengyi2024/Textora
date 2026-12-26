@@ -1,0 +1,9 @@
+# 换行符统一：bash/.command 脚本必须 LF（macOS/Linux），Windows 批处理用 CRLF
+*.command text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.py text
+*.js text
+*.css text
+*.html text
+*.md text

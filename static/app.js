@@ -25,7 +25,7 @@
   // 若当前仍停留在被刷新的目录且数据有变化，自动静默重载列表。
   window.__onTreeScanRefresh = function (info) {
     if (!info || !info.root) return;
-    const norm = (p) => String(p || "").toLowerCase().replace(/\//g, "\\");
+    const norm = (p) => String(p || "").toLowerCase().replace(/[\\/]+/g, "/");
     if (!state.treeDir || norm(state.treeDir) !== norm(info.root)) return;
     const cur = state.rawTreeEntries || [];
     if (cur.length === info.count) {
@@ -1112,7 +1112,7 @@
         li.addEventListener("click", () => loadTree(e.path));
       } else {
         // 当前正在看的文档高亮：路径比较忽略大小写与斜杠方向，避免匹配不上
-        const norm = (p) => String(p || "").toLowerCase().replace(/\//g, "\\");
+        const norm = (p) => String(p || "").toLowerCase().replace(/[\\/]+/g, "/");
         if (norm(state.path) === norm(e.path)) li.classList.add("active");
         li.addEventListener("click", () => openFile(e.path));
       }
@@ -1158,7 +1158,7 @@
       const an = (a.name || "").toLowerCase(), bn = (b.name || "").toLowerCase();
       return an < bn ? -1 : an > bn ? 1 : 0;
     };
-    const norm = (p) => String(p || "").toLowerCase().replace(/\//g, "\\");
+    const norm = (p) => String(p || "").toLowerCase().replace(/[\\/]+/g, "/");
     function renderList(node, parentUl) {
       const dirKeys = Array.from(node.dirs.keys()).sort((a, b) =>
         node.dirs.get(a).name.toLowerCase() < node.dirs.get(b).name.toLowerCase() ? -1 : 1);
@@ -1185,7 +1185,9 @@
         });
         row.addEventListener("contextmenu", (ev) => {
           ev.preventDefault();
-          showTreeCtx(ev, state.treeDir + "\\" + k.replace(/\//g, "\\"));
+          // 相对路径分隔符跟随当前目录（Windows \ / macOS /）
+          const sep = state.treeDir.indexOf("\\") >= 0 ? "\\" : "/";
+          showTreeCtx(ev, state.treeDir.replace(/[\\/]+$/, "") + sep + k.replace(/\//g, sep));
         });
         li.appendChild(row);
         const ul = document.createElement("ul");
@@ -1425,7 +1427,9 @@
         for (const k of ks) {
           let cand = toks.slice(0, k).join(" ").replace(/[\\/]+$/, "");
           if (!/^[a-zA-Z]:[\\/]/.test(cand) && !cand.startsWith("\\\\") && state.treeDir) {
-            cand = state.treeDir.replace(/[\\/]+$/, "") + "\\" + cand;   // 相对路径基于当前目录
+            // 相对路径基于当前目录；分隔符跟随当前目录（Windows \ / macOS /）
+            const sep = state.treeDir.indexOf("\\") >= 0 ? "\\" : "/";
+            cand = state.treeDir.replace(/[\\/]+$/, "") + sep + cand.replace(/\\/g, sep);
           }
           try {
             const d = await API.listDir(cand);
@@ -2106,7 +2110,7 @@
   async function revealTabInTree(tabId) {
     const t = tabs.find((x) => x.id === tabId);
     if (!t || !t.path) { setStatus("未保存的文档没有位置"); return; }
-    const norm = (p) => String(p || "").toLowerCase().replace(/\//g, "\\");
+    const norm = (p) => String(p || "").toLowerCase().replace(/[\\/]+/g, "/");
     const target = norm(t.path);
     let entry = (state.rawTreeEntries || []).find((e2) => norm(e2.path) === target);
     if (!entry) {
@@ -2221,17 +2225,18 @@
     });
   }
 
-  // ---------- 右键删除文件（进回收站，可恢复） ----------
+  // ---------- 右键删除文件（进回收站/废纸篓，可恢复） ----------
+  const TRASH_LABEL = /Mac|iPhone|iPad/i.test(navigator.platform || "") ? "废纸篓" : "回收站";
   async function deleteFileByPath(path) {
     if (!path) return;
     const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-    if (!window.confirm(`确定把「${name}」删除到回收站？\n（可在回收站还原）`)) return;
+    if (!window.confirm(`确定把「${name}」删除到${TRASH_LABEL}？\n（可在${TRASH_LABEL}还原）`)) return;
     const r = await API.deleteToTrash(path);
     if (!r || !r.ok) {
       setStatus("删除失败: " + (r && r.error || "未知错误"));
       return;
     }
-    setStatus("已删除到回收站: " + name);
+    setStatus("已删除到" + TRASH_LABEL + ": " + name);
     // 关闭对应标签页；有未保存修改的标签保留并提示（避免丢编辑）
     let keptDirty = false;
     tabs.slice().forEach((t) => {
@@ -2240,7 +2245,7 @@
         else { closeTab(t.id); }
       }
     });
-    if (keptDirty) setStatus("文件已进回收站；有未保存修改的标签页已保留，可另存或手动关闭");
+    if (keptDirty) setStatus("文件已进" + TRASH_LABEL + "；有未保存修改的标签页已保留，可另存或手动关闭");
     // 刷新文件树（普通/递归模式都重新加载当前目录）
     if (state.treeDir) loadTree(state.treeDir);
   }

@@ -114,10 +114,24 @@ _PUB_DATE_CACHE = {}
 
 # 发布日期缓存磁盘持久化：跨进程复用，冷启动后第一次扫描大目录
 # 不必再逐个 open 几千个文件读头（冷盘 I/O 是扫描慢的主因）。
-_PUB_DATE_PERSIST_PATH = os.path.join(
-    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
-    "MD软件", "pubdate_cache.json",
-)
+def _data_dir() -> str:
+    """跨平台应用数据目录（缓存/偏好/日志统一存放处）。
+
+    Windows : %LOCALAPPDATA%\\MD软件
+    macOS   : ~/Library/Application Support/MD软件
+    Linux   : $XDG_DATA_HOME/MD软件（默认 ~/.local/share/MD软件）
+    """
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+    elif sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    else:
+        base = os.environ.get(
+            "XDG_DATA_HOME", os.path.join(os.path.expanduser("~"), ".local", "share"))
+    return os.path.join(base, "MD软件")
+
+
+_PUB_DATE_PERSIST_PATH = os.path.join(_data_dir(), "pubdate_cache.json")
 _PUB_DATE_PERSIST_MAX = 60000
 _pub_date_disk = None          # 懒加载：{"path|mtime": date}
 _pub_date_dirty = False
