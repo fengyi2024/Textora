@@ -1617,6 +1617,11 @@
       saveFile();
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      doPrint();
+      return;
+    }
     // Ctrl/Cmd+C：选区在预览区（阅读/分屏）时，双保险——
     // 不拦截浏览器默认复制（div 内选区 WebView2 本身可复制），
     // 同时再调一次原生桥作为备用；桥失败也不影响默认复制。
@@ -1634,6 +1639,68 @@
       }
     }
   });
+
+  // ---------- 打印当前文档 ----------
+  // 方案：把预览渲染好的 HTML（含 base64 内联图片）写进隐藏 iframe，
+  // 配一套独立打印排版样式后调 iframe 的 window.print()——
+  // 只打印正文，不带工具栏/侧栏/标签页，深色主题下也强制黑字白底。
+  function printCss() {
+    return [
+      "@page { margin: 18mm 15mm; }",
+      "body { font-family: 'Microsoft YaHei','PingFang SC',-apple-system,'Segoe UI',sans-serif;",
+      "  font-size: 12pt; line-height: 1.75; color: #111; margin: 0; }",
+      "h1 { font-size: 21pt; margin: .7em 0 .4em; } h2 { font-size: 16pt; margin: .7em 0 .4em; }",
+      "h3 { font-size: 14pt; margin: .6em 0 .3em; } h4,h5,h6 { font-size: 12.5pt; margin: .6em 0 .3em; }",
+      "p { margin: .45em 0; } ul,ol { margin: .45em 0; padding-left: 2em; }",
+      "li { margin: .15em 0; } hr { border: none; border-top: 1px solid #bbb; margin: 1em 0; }",
+      "pre { background: #f6f8fa; border: 1px solid #ddd; border-radius: 4px;",
+      "  padding: 8px 10px; white-space: pre-wrap; word-break: break-all; overflow-wrap: anywhere; }",
+      "code,pre { font-family: Consolas,Menlo,'Courier New',monospace; font-size: 10.5pt; }",
+      "code { background: #f2f2f2; padding: 1px 4px; border-radius: 3px; }",
+      "pre code { background: none; padding: 0; }",
+      "table { border-collapse: collapse; width: 100%; margin: .8em 0; }",
+      "th,td { border: 1px solid #999; padding: 4px 8px; text-align: left; vertical-align: top; }",
+      "th { background: #f0f0f0; }",
+      "img { max-width: 100%; max-height: 100mm; }",
+      "blockquote { border-left: 3px solid #bbb; margin: .6em 0; padding: 2px 12px; color: #444; }",
+      "a { color: #0366d6; text-decoration: none; }",
+    ].join("\n");
+  }
+
+  function doPrint() {
+    const t = activeTab();
+    const title = (t && (t.name || (t.path ? t.path.split(/[\\/]/).pop() : ""))) || "文档";
+    const content = preview.innerHTML;
+    if (!content || !content.replace(/<[^>]*>/g, "").trim()) {
+      setStatus("当前文档是空的，没有可打印的内容");
+      return;
+    }
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("aria-hidden", "true");
+    // 0 尺寸 + hidden：iframe 必须在 DOM 里 print() 才生效，但不能闪现在界面上
+    iframe.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;";
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument;
+    if (!doc) { setStatus("打印初始化失败"); iframe.remove(); return; }
+    doc.open();
+    doc.write("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><style>"
+      + printCss() + "</style></head><body>" + content + "</body></html>");
+    doc.close();
+    doc.title = title;   // 打印任务名显示文档名
+    const cleanup = () => setTimeout(() => { if (iframe.parentNode) iframe.remove(); }, 500);
+    iframe.contentWindow.addEventListener("afterprint", cleanup);
+    // 留 300ms 让图片/样式就绪，再拉起系统打印对话框
+    setTimeout(() => {
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      } catch (e) {
+        setStatus("打印失败: " + (e && e.message || e));
+      }
+      setTimeout(() => { if (iframe.parentNode) iframe.remove(); }, 60000); // 兜底清理
+    }, 300);
+  }
+  $("btnPrint").addEventListener("click", doPrint);
 
   // ---------- 图片粘贴 / 拖入：存成文件并插入 Markdown 引用 ----------
   // 保存目录优先级：当前文档所在目录 > 侧栏当前目录 > 默认浏览目录
